@@ -60,11 +60,8 @@
 #pragma once
 
 #include <string>
-#include <thread>
 #include <vector>
-#include <queue>
 #include <mutex>
-#include <condition_variable>
 #include <functional>
 #include <atomic>
 #include <algorithm>
@@ -2076,69 +2073,6 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
         return true;
     }
 
-    // Simple thread pool implementation
-    class ThreadPool
-    {
-      public:
-        explicit ThreadPool(size_t numThreads)
-        {
-            for (size_t i = 0; i < numThreads; ++i)
-            {
-                workers.emplace_back(
-                    [this]
-                    {
-                        while (true)
-                        {
-                            std::function<void()> task;
-                            {
-                                std::unique_lock<std::mutex> lock(queueMutex);
-                                condition.wait(
-                                    lock,
-                                    [this] { return stop || !tasks.empty(); });
-                                if (stop && tasks.empty())
-                                    return;
-                                task = std::move(tasks.front());
-                                tasks.pop();
-                            }
-                            task();
-                        }
-                    });
-            }
-        }
-
-        ~ThreadPool()
-        {
-            {
-                std::unique_lock<std::mutex> lock(queueMutex);
-                stop = true;
-            }
-            condition.notify_all();
-            for (std::thread &worker : workers)
-            {
-                if (worker.joinable())
-                    worker.join();
-            }
-        }
-
-        void enqueue(std::function<void()> task)
-        {
-            {
-                std::unique_lock<std::mutex> lock(queueMutex);
-                if (stop)
-                    return;
-                tasks.emplace(std::move(task));
-            }
-            condition.notify_one();
-        }
-
-      private:
-        std::vector<std::thread> workers{};
-        std::queue<std::function<void()>> tasks{};
-        std::mutex queueMutex{};
-        std::condition_variable condition{};
-        bool stop = false;
-    };
-
     /**
      * @brief Scalar fallback: copies decoded tile data for subsampled components.
      *
@@ -2371,8 +2305,8 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
      * grk_decompress_schedule_swath_copy() which uses Grok's existing
      * Taskflow executor to copy tiles in parallel — no extra thread pool.
      *
-     * Slow path (any component with dx/dy != 1, e.g. YCBCR420): creates
-     * a GDAL ThreadPool and calls CopyTileData() per tile (scalar loop
+     * Slow path (any component with dx/dy != 1, e.g. YCBCR420): runs
+     * CopyTileData() per tile on the GDAL global worker pool (scalar loop
      * that handles chroma upsampling).
      *
      * NOTE: grk_decompress_get_tile_image is serialized in the slow path
@@ -2394,9 +2328,8 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
         const int nTotalTiles = (postPreload.tile_x1 - postPreload.tile_x0) *
                                 (postPreload.tile_y1 - postPreload.tile_y0);
         bool canUseFastPath =
-            (nTotalTiles >= 1 && m_codec && m_codec->psImage && iLevel == 0 &&
-             eBufType != GDT_Float32 && eBufType != GDT_Float64 &&
-             !bSyncFallback_);
+            (nTotalTiles >= 1 && m_codec && m_codec->psImage &&
+             eBufType != GDT_Float32 && eBufType != GDT_Float64);
         if (canUseFastPath)
         {
             for (int i = 0; i < nBandCount && canUseFastPath; ++i)
@@ -2498,12 +2431,17 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
                                 nPromoteAlphaBandIdx);
         }
 
-        // Multi-tile: use thread pool for parallel processing
         std::atomic<bool> errorOccurred(false);
-        size_t numThreads = static_cast<size_t>(
+        CPLWorkerThreadPool *poPool = GDALGetGlobalThreadPool(
             GDALGetNumThreads(/* nMaxVal = */ -1,
                               /* bDefaultAllCPUs = */ true));
-        ThreadPool pool(numThreads);
+        if (!poPool)
+        {
+            CPLError(CE_Failure, CPLE_AppDefined,
+                     "JP2Grok: cannot create the GDAL worker thread pool");
+            return CE_Failure;
+        }
+        auto poJobQueue = poPool->CreateJobQueue();
         std::mutex codecMutex;
 
         for (uint16_t ty = postPreload.tile_y0; ty < postPreload.tile_y1; ++ty)
@@ -2512,7 +2450,7 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
                  ++tx)
             {
                 uint16_t tileno = ty * postPreload.num_tile_cols + tx;
-                pool.enqueue(
+                poJobQueue->SubmitJob(
                     [&, tileno]
                     {
                         if (errorOccurred)
@@ -2546,7 +2484,7 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
             }
         }
 
-        // ThreadPool destructor waits for all tasks to complete.
+        poJobQueue->WaitCompletion();
         if (errorOccurred)
             eErr = CE_Failure;
 

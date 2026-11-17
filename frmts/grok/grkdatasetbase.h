@@ -1957,9 +1957,6 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
     bool initializedAsync = false;  ///< True after first grk_decompress() call
     PostPreload cachedPostPreload_{};    ///< Cached first-call tile grid info
     bool hasCachedPostPreload_ = false;  ///< True after first decompressAsynch
-    bool bSwathOnlyWarned_ = false;      ///< Throttle no-AdviseRead warning
-    bool bAdviseReadCalled_ = false;     ///< True if AdviseRead() was invoked
-    bool bSyncFallback_ = false;         ///< True when sync fallback taken
     bool bDecodeConsumed_ = false;   ///< grk_decompress() has run; codec spent
     bool bCachePersistent_ = false;  ///< cached decode kept tiles (CACHE_IMAGE)
     int cacheFirstResidentY_ = 0;    ///< top row of first unreleased tile row
@@ -2053,8 +2050,6 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
         initializedAsync = false;
         // New region: drop the prior decode's result cache.
         hasCachedPostPreload_ = false;
-        bSyncFallback_ = false;
-        bAdviseReadCalled_ = true;
 
         return CE_None;
     }
@@ -2682,7 +2677,6 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
 
         initializedAsync = false;
         hasCachedPostPreload_ = false;
-        bSyncFallback_ = false;
         bDecodeConsumed_ = false;
         cacheFirstResidentY_ = 0;
         return true;
@@ -2815,17 +2809,13 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
                     (swath_y0 + swath_height + th - 1) / th);
             }
 
-            // Sync fallback already decoded all; no async queue to wait on.
-            if (!bSyncFallback_)
-            {
-                // grk_decompress_wait() triggers row-based tile cleanup.
-                grk_wait_swath sw = {};
-                sw.x0 = cached.x0;
-                sw.y0 = cached.y0;
-                sw.x1 = cached.x1;
-                sw.y1 = cached.y1;
-                waitForSwath(sw);
-            }
+            // grk_decompress_wait() triggers row-based tile cleanup.
+            grk_wait_swath sw = {};
+            sw.x0 = cached.x0;
+            sw.y0 = cached.y0;
+            sw.x1 = cached.x1;
+            sw.y1 = cached.y1;
+            waitForSwath(sw);
             return cached;
         }
 
@@ -2838,109 +2828,12 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
         const bool needPersistentTiles =
             (!this->bSingleTiled && nBandCount > 0 && nBandCount < nTotalComps);
 
-        // Partial read with no AdviseRead: async locks the decode window to
-        // the first swath, corrupting later out-of-window reads. Fall back to
-        // synchronous per-swath decode (slower, but order-safe). Full-image
-        // reads are already safe on the async path.
         const int nFullX = nParentXSize >> iLevel;
         const int nFullY = nParentYSize >> iLevel;
-        const bool bPartial = (swath_x0 != 0 || swath_y0 != 0 ||
-                               swath_width < nFullX || swath_height < nFullY);
         // full-width reads of a single tile are a scan: decode the whole
         // tile asynchronously and serve every strip from it
         const bool bSingleTileStrip =
             this->bSingleTiled && swath_x0 == 0 && swath_width == nFullX;
-        const bool bMissingAdviseRead =
-            bPartial && !bSingleTileStrip && !this->fullDecompress_ &&
-            !bAdviseReadCalled_ && area_x0_ == 0 && area_y0_ == 0 &&
-            area_x1_ == 0 && area_y1_ == 0;
-
-        if (bMissingAdviseRead)
-        {
-            if (!bSwathOnlyWarned_)
-            {
-                bSwathOnlyWarned_ = true;
-                CPLDebug("GROK",
-                         "JP2Grok : partial read of '%s' without prior "
-                         "AdviseRead. Falling back to synchronous "
-                         "per-swath decompression for correctness. "
-                         "Call GDALDataset::AdviseRead() with the "
-                         "target window before the first "
-                         "RasterIO/ReadBlock to recover async "
-                         "performance.",
-                         m_osFilename.c_str());
-            }
-
-            // grk_decompress_update() only works pre-decode; recreate the
-            // codec to retarget the swath.
-            if (initializedAsync && !reinitCodec())
-                return rc;
-
-            grk_decompress_parameters decompressParams = {};
-            decompressParams.asynchronous = false;
-            decompressParams.simulate_synchronous = false;
-            decompressParams.decompress_callback = nullptr;
-            decompressParams.decompress_callback_user_data = nullptr;
-            // Keep tile images cached for CopyTiles.
-            decompressParams.core.tile_cache_strategy = GRK_TILE_CACHE_IMAGE;
-            if (!this->bSingleTiled)
-                decompressParams.core.skip_allocate_composite = true;
-            decompressParams.core.reduce = iLevel;
-            // Decode only the requested swath window (reduced coords).
-            decompressParams.dw_reduced = true;
-            decompressParams.dw_x0 = swath_x0;
-            decompressParams.dw_y0 = swath_y0;
-            decompressParams.dw_x1 = swath_x0 + swath_width;
-            decompressParams.dw_y1 = swath_y0 + swath_height;
-
-            if (!grk_decompress_update(&decompressParams, m_codec->pCodec))
-            {
-                CPLError(CE_Failure, CPLE_AppDefined,
-                         "grk_decompress_update() failed (sync fallback)");
-                return rc;
-            }
-            if (!grk_decompress(m_codec->pCodec, nullptr))
-            {
-                CPLError(CE_Failure, CPLE_AppDefined,
-                         "grk_decompress() failed (sync fallback)");
-                return rc;
-            }
-            initializedAsync = true;
-            bSyncFallback_ = true;
-            bDecodeConsumed_ = true;
-
-            // PostPreload for the swath; CopyTiles runs tile-by-tile, so
-            // rowCopyDone_ stays false.
-            rc.asynch_ = true;
-            rc.rowCopyDone_ = false;
-            rc.x0 = swath_x0;
-            rc.y0 = swath_y0;
-            rc.x1 = swath_x0 + swath_width;
-            rc.y1 = swath_y0 + swath_height;
-
-            const uint32_t tw = m_nTileWidth ? m_nTileWidth : 1;
-            const uint32_t th = m_nTileHeight ? m_nTileHeight : 1;
-            // Size the tile grid from reduced full-image dims; psImage->x1 is
-            // unreliable in sync mode for overview codecs.
-            const uint32_t reducedFullW =
-                static_cast<uint32_t>(nParentXSize >> iLevel);
-            const uint32_t reducedFullH =
-                static_cast<uint32_t>(nParentYSize >> iLevel);
-            rc.num_tile_cols =
-                static_cast<uint16_t>((reducedFullW + tw - 1) / tw);
-            rc.tile_x0 = static_cast<uint16_t>(swath_x0 / tw);
-            rc.tile_y0 = static_cast<uint16_t>(swath_y0 / th);
-            rc.tile_x1 = static_cast<uint16_t>(
-                std::min<uint32_t>((swath_x0 + swath_width + tw - 1) / tw,
-                                   (reducedFullW + tw - 1) / tw));
-            rc.tile_y1 = static_cast<uint16_t>(
-                std::min<uint32_t>((swath_y0 + swath_height + th - 1) / th,
-                                   (reducedFullH + th - 1) / th));
-
-            // Don't cache: the next swath must recreate the codec for its
-            // own window.
-            return rc;
-        }
 
         if (!initializedAsync)
         {
@@ -2978,8 +2871,6 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
                 else if (area_x0_ == 0 && area_y0_ == 0 && area_x1_ == 0 &&
                          area_y1_ == 0)
                 {
-                    // No AdviseRead, but this swath covers the full image;
-                    // use it as the decode window.
                     decompressParams.dw_x0 = swath_x0;
                     decompressParams.dw_y0 = swath_y0;
                     decompressParams.dw_x1 = swath_x0 + swath_width;

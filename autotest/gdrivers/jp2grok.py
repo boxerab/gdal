@@ -1595,12 +1595,7 @@ def test_jp2grok_driver_metadata():
 
 
 ###############################################################################
-# Sync-decompress fallback (no AdviseRead before a partial read).
-#
-# Without AdviseRead the async path locks decode window to first
-# swath, so later reads outside initial decode window returned zeros.
-# The driver now falls back to a per-swath synchronous decode.
-# Multi-tile-row sources are used so we detect these zeros if still broken.
+# reads outside an earlier read's decoded window must rebuild the codec, otherwise they return zeros
 
 SYNC_SRC = "data/jpeg2000/513x513.jp2"
 
@@ -1612,7 +1607,7 @@ def _truth(src):
     return ds.GetRasterBand(1).ReadAsArray()
 
 
-def test_jp2grok_sync_fallback_full_image():
+def test_jp2grok_no_advise_read_full_image():
     # Full-image read without AdviseRead - must match async result.
     np = pytest.importorskip("numpy")
     ds = gdal.Open(SYNC_SRC)
@@ -1620,7 +1615,7 @@ def test_jp2grok_sync_fallback_full_image():
     assert np.array_equal(got, _truth(SYNC_SRC))
 
 
-def test_jp2grok_sync_fallback_many_swaths():
+def test_jp2grok_no_advise_read_many_swaths():
     # Disjoint partial reads recreate codec and must match truth.
     np = pytest.importorskip("numpy")
     truth = _truth(SYNC_SRC)
@@ -1644,8 +1639,7 @@ def test_jp2grok_advise_read_keeps_async_path():
 
 
 def test_jp2grok_vrt_read_no_advise():
-    # VRT SimpleSource reads via RasterIO without AdviseRead; this exercises
-    # fallback through the VRT front end.
+    # VRT SimpleSource reads via RasterIO without AdviseRead
     pytest.importorskip("numpy")
     src = "data/jpeg2000/tile_size_16.jp2"
     vrt = f"""<VRTDataset rasterXSize="256" rasterYSize="256">

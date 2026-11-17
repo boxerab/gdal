@@ -82,9 +82,9 @@ overlap T2 parse with T1 decode.
 For best performance, callers that know which window they are about
 to read should call ``GDALDataset::AdviseRead`` (or the C API
 ``GDALDatasetAdviseRead``) with that window *before* issuing the
-first ``RasterIO`` / ``ReadBlock``.  Without the hint the driver
-falls back to synchronous, per-swath decompression, which can be much
-slower, especially when decompressing over the network.
+first ``RasterIO`` / ``ReadBlock``.  Without the hint each ``RasterIO``
+decodes only its own window, so a read split into several ``RasterIO``
+calls decodes the codestream once per call.
 
 Open Options
 --------------

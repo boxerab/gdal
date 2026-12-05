@@ -33,4 +33,5 @@ gdal_target_link_libraries(gdal_JP2Grok PRIVATE GROK::grokj2k)
 
 if (GDAL_USE_CURL)
     target_compile_definitions(gdal_JP2Grok PRIVATE -DHAVE_CURL)
+    gdal_target_link_libraries(gdal_JP2Grok PRIVATE CURL::libcurl)
 endif()

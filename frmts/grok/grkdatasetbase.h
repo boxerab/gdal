@@ -2684,14 +2684,21 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
 
     // a wait releases the tile rows above the one containing swath.y0, and
     // the decoded rows above swath.y0 of a single tile
-    void waitForSwath(grk_wait_swath &swath)
+    bool waitForSwath(grk_wait_swath &swath)
     {
-        grk_decompress_wait(m_codec->pCodec, &swath);
+        if (!grk_decompress_wait(m_codec->pCodec, &swath))
+        {
+            CPLError(CE_Failure, CPLE_AppDefined,
+                     "grk_decompress_wait() failed for rows %u to %u", swath.y0,
+                     swath.y1);
+            return false;
+        }
         int residentTop = static_cast<int>(swath.y0);
         if (!this->bSingleTiled && m_nTileHeight)
             residentTop =
                 static_cast<int>(swath.y0 / m_nTileHeight * m_nTileHeight);
         cacheFirstResidentY_ = std::max(cacheFirstResidentY_, residentTop);
+        return true;
     }
 
     /**
@@ -2815,7 +2822,7 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
             sw.y0 = cached.y0;
             sw.x1 = cached.x1;
             sw.y1 = cached.y1;
-            waitForSwath(sw);
+            cached.asynch_ = waitForSwath(sw);
             return cached;
         }
 
@@ -2943,7 +2950,8 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
                 swath.x1 = fullX1;
                 swath.y1 =
                     std::min(rowY + static_cast<int>(m_nTileHeight), fullY1);
-                waitForSwath(swath);
+                if (!waitForSwath(swath))
+                    return rc;
 
                 // Copy this row's tiles before the next wait releases them
                 if (rowCopy)
@@ -2980,7 +2988,8 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
             swath.y0 = swath_y0;
             swath.x1 = swath_x0 + swath_width;
             swath.y1 = swath_y0 + swath_height;
-            waitForSwath(swath);
+            if (!waitForSwath(swath))
+                return rc;
         }
 
         rc.asynch_ = true;

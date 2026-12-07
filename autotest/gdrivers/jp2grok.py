@@ -1754,3 +1754,22 @@ def test_jp2grok_partial_reads_after_full_no_advise():
     for x, y, w, h in [(0, 0, 100, 100), (200, 200, 100, 100), (0, 400, 100, 100)]:
         got = band.ReadAsArray(x, y, w, h)
         assert np.array_equal(got, truth[y : y + h, x : x + w])
+
+
+def test_jp2grok_reduced_single_tile_last_row(tmp_path):
+    # jp2grok reads a single tile as strips only when the width divides by the reduction
+    src_ds = gdal.GetDriverByName("MEM").Create("", 1000, 1001)
+    src_ds.GetRasterBand(1).Fill(77)
+    path = str(tmp_path / "reduced_last_row.jp2")
+    gdaltest.jp2grok_drv.CreateCopy(
+        path,
+        src_ds,
+        options=["REVERSIBLE=YES", "QUALITY=100", "BLOCKXSIZE=1000", "BLOCKYSIZE=1001"],
+    )
+    ds = gdal.Open(path)
+    overview = ds.GetRasterBand(1).GetOverview(1)
+    # overview sizes round up, so the last row at reduce 2 covers one full-resolution row
+    assert overview.YSize == 251
+    last_row = bytes([77]) * overview.XSize
+    assert overview.ReadRaster(0, overview.YSize - 1, overview.XSize, 1) == last_row
+    assert overview.ReadRaster()[-overview.XSize :] == last_row

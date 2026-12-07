@@ -2835,8 +2835,8 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
         const bool needPersistentTiles =
             (!this->bSingleTiled && nBandCount > 0 && nBandCount < nTotalComps);
 
-        const int nFullX = nParentXSize >> iLevel;
-        const int nFullY = nParentYSize >> iLevel;
+        const int nFullX = DIV_ROUND_UP(nParentXSize, 1 << iLevel);
+        const int nFullY = DIV_ROUND_UP(nParentYSize, 1 << iLevel);
         // full-width reads of a single tile are a scan: decode the whole
         // tile asynchronously and serve every strip from it
         const bool bSingleTileStrip =

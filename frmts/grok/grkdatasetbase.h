@@ -1960,6 +1960,7 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
     bool bDecodeConsumed_ = false;   ///< grk_decompress() has run; codec spent
     bool bCachePersistent_ = false;  ///< cached decode kept tiles (CACHE_IMAGE)
     int cacheFirstResidentY_ = 0;    ///< top row of first unreleased tile row
+    int waitedThroughY_ = 0;
     int decWinX0_ = 0;  ///< cached decode window (this level coords)
     int decWinY0_ = 0;
     int decWinX1_ = 0;
@@ -2618,8 +2619,17 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
         return eErr;
     }
 
+    void forgetDecode(void)
+    {
+        initializedAsync = false;
+        hasCachedPostPreload_ = false;
+        bDecodeConsumed_ = false;
+        cacheFirstResidentY_ = 0;
+        waitedThroughY_ = 0;
+    }
+
     /**
-     * @brief Rebuilds m_codec for a fresh decode (codec is single-shot).
+     * @brief Rebuilds m_codec for a fresh decode.
      * @return true on success; false (m_codec == nullptr) on failure.
      */
     bool reinitCodec(void)
@@ -2675,10 +2685,17 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
         }
         CPLErrorReset();
 
-        initializedAsync = false;
-        hasCachedPostPreload_ = false;
-        bDecodeConsumed_ = false;
-        cacheFirstResidentY_ = 0;
+        forgetDecode();
+        return true;
+    }
+
+    bool retargetCodec(void)
+    {
+        // grok has no cancel, a null swath wait decodes the rest of the window
+        if (waitedThroughY_ < decWinY1_ ||
+            !grk_decompress_wait(m_codec->pCodec, nullptr))
+            return reinitCodec();
+        forgetDecode();
         return true;
     }
 
@@ -2698,6 +2715,8 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
             residentTop =
                 static_cast<int>(swath.y0 / m_nTileHeight * m_nTileHeight);
         cacheFirstResidentY_ = std::max(cacheFirstResidentY_, residentTop);
+        waitedThroughY_ =
+            std::max(waitedThroughY_, static_cast<int>(swath.y1));
         return true;
     }
 
@@ -2783,7 +2802,7 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
                 swath_x0 + swath_width <= decWinX1_ && reqY1 <= decWinY1_;
             const bool reusable = within && (bCachePersistent_ ||
                                              swath_y0 >= cacheFirstResidentY_);
-            if (!reusable && !reinitCodec())
+            if (!reusable && !retargetCodec())
                 return rc;
         }
 
@@ -2844,8 +2863,7 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
 
         if (!initializedAsync)
         {
-            // Spent codec from a prior decode cannot be retargeted; rebuild.
-            if (bDecodeConsumed_ && !reinitCodec())
+            if (bDecodeConsumed_ && !retargetCodec())
                 return rc;
 
             grk_decompress_parameters decompressParams = {};
@@ -2895,6 +2913,7 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
             // Record decoded window + tile strategy for cache-reuse checks.
             bCachePersistent_ = needPersistentTiles;
             cacheFirstResidentY_ = 0;
+            waitedThroughY_ = 0;
             if (this->fullDecompress_)
             {
                 decWinX0_ = 0;

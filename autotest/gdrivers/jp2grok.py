@@ -1732,7 +1732,7 @@ def test_jp2grok_single_threaded_matches_multi(src):
 
 def test_jp2grok_reuse_dataset_consecutive_reads():
     # Two reads on the same dataset instance must both be correct: the
-    # single-shot codec is rebuilt for the second operation.
+    # codec is retargeted for the second operation.
     np = pytest.importorskip("numpy")
     truth = _truth(SYNC_SRC)
     ds = gdal.Open(SYNC_SRC)
@@ -1755,6 +1755,19 @@ def test_jp2grok_partial_reads_after_full_no_advise():
         got = band.ReadAsArray(x, y, w, h)
         assert np.array_equal(got, truth[y : y + h, x : x + w])
 
+
+def test_jp2grok_read_outside_partly_read_advised_window():
+    np = pytest.importorskip("numpy")
+    truth = _truth(SYNC_SRC)
+    ds = gdal.Open(SYNC_SRC)
+    band = ds.GetRasterBand(1)
+    ds.AdviseRead(0, 0, 513, 513)
+    assert np.array_equal(band.ReadAsArray(0, 0, 100, 100), truth[0:100, 0:100])
+    # jp2grok rebuilds the codec here, since the advised window was only partly read
+    ds.AdviseRead(300, 300, 100, 100)
+    assert np.array_equal(
+        band.ReadAsArray(300, 300, 100, 100), truth[300:400, 300:400]
+    )
 
 def test_jp2grok_reduced_single_tile_last_row(tmp_path):
     # jp2grok reads a single tile as strips only when the width divides by the reduction

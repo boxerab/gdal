@@ -2699,6 +2699,16 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
         return true;
     }
 
+    bool releaseDecodedWindow(void)
+    {
+        if (!bDecodeConsumed_)
+            return true;
+        if (!retargetCodec())
+            return false;
+        grk_decompress_release_decoded(m_codec->pCodec);
+        return true;
+    }
+
     // a wait releases the tile rows above the one containing swath.y0, and
     // the decoded rows above swath.y0 of a single tile
     bool waitForSwath(grk_wait_swath &swath)

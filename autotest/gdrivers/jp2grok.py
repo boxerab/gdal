@@ -1770,6 +1770,35 @@ def test_jp2grok_read_outside_partly_read_advised_window():
     )
 
 
+def test_jp2grok_reads_after_flush_cache():
+    np = pytest.importorskip("numpy")
+    truth = _truth(SYNC_SRC)
+    ds = gdal.Open(SYNC_SRC)
+    band = ds.GetRasterBand(1)
+    for x, y in [(0, 0), (0, 0), (300, 300)]:
+        assert np.array_equal(
+            band.ReadAsArray(x, y, 100, 100), truth[y : y + 100, x : x + 100]
+        )
+        ds.FlushCache()
+    ds = gdal.Open(SYNC_SRC)
+    band = ds.GetRasterBand(1)
+    ds.AdviseRead(0, 0, 513, 513)
+    assert np.array_equal(band.ReadAsArray(0, 0, 100, 100), truth[0:100, 0:100])
+    # jp2grok rebuilds the codec here, since the advised window was only partly read
+    ds.FlushCache()
+    assert np.array_equal(band.ReadAsArray(0, 0, 100, 100), truth[0:100, 0:100])
+
+    def reduced(dataset):
+        return dataset.GetRasterBand(1).ReadAsArray(
+            0, 0, 512, 512, buf_xsize=128, buf_ysize=128
+        )
+
+    expected = reduced(gdal.Open(SYNC_SRC))
+    for _ in range(2):
+        assert np.array_equal(reduced(ds), expected)
+        ds.FlushCache()
+
+
 def test_jp2grok_whole_image_advise_after_plain_read():
     np = pytest.importorskip("numpy")
     truth = _truth(SYNC_SRC)

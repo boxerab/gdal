@@ -825,6 +825,11 @@ struct JP2OPJDatasetBase : public JP2DatasetBase
         return CE_None;
     }
 
+    bool releaseDecodedWindow(void)
+    {
+        return true;
+    }
+
     virtual CPLErr DirectRasterIO(
         [[maybe_unused]] GDALRWFlag /* eRWFlag */, [[maybe_unused]] int nXOff,
         [[maybe_unused]] int nYOff, [[maybe_unused]] int nXSize,

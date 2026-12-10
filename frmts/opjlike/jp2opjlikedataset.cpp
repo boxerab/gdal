@@ -481,6 +481,28 @@ CPLErr JP2OPJLikeDataset<CODEC, BASE>::AdviseRead(
 }
 
 /************************************************************************/
+/*                             FlushCache()                             */
+/************************************************************************/
+
+template <typename CODEC, typename BASE>
+CPLErr JP2OPJLikeDataset<CODEC, BASE>::FlushCache(bool bAtClosing)
+{
+    CPLErr eErr = GDALJP2AbstractDataset::FlushCache(bAtClosing);
+    // Close() deletes the codecs right after this
+    if (bAtClosing)
+        return eErr;
+    if (!BASE::releaseDecodedWindow())
+        eErr = CE_Failure;
+    if (papoOverviewDS)
+    {
+        for (int i = 0; i < this->nOverviewCount; i++)
+            if (!papoOverviewDS[i]->releaseDecodedWindow())
+                eErr = CE_Failure;
+    }
+    return eErr;
+}
+
+/************************************************************************/
 /*                             IRasterIO()                              */
 /************************************************************************/
 

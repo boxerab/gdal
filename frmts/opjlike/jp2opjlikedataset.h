@@ -156,6 +156,8 @@ class JP2OPJLikeDataset final : public GDALJP2AbstractDataset, public BASE
                               int nBandCount, int *panBandList,
                               CSLConstList papszOptions) override;
 
+    CPLErr FlushCache(bool bAtClosing) override;
+
     GIntBig GetEstimatedRAMUsage() override;
 
     CPLErr IBuildOverviews(const char *pszResampling, int nOverviews,

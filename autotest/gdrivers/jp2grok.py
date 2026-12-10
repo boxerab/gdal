@@ -1769,6 +1769,18 @@ def test_jp2grok_read_outside_partly_read_advised_window():
         band.ReadAsArray(300, 300, 100, 100), truth[300:400, 300:400]
     )
 
+
+def test_jp2grok_whole_image_advise_after_plain_read():
+    np = pytest.importorskip("numpy")
+    truth = _truth(SYNC_SRC)
+    for x, y, w, h in [(0, 0, 100, 100), (0, 0, 513, 513)]:
+        ds = gdal.Open(SYNC_SRC)
+        band = ds.GetRasterBand(1)
+        band.ReadAsArray(300, 300, 100, 100)
+        ds.AdviseRead(0, 0, 513, 513)
+        assert np.array_equal(band.ReadAsArray(x, y, w, h), truth[y : y + h, x : x + w])
+
+
 def test_jp2grok_reduced_single_tile_last_row(tmp_path):
     # jp2grok reads a single tile as strips only when the width divides by the reduction
     src_ds = gdal.GetDriverByName("MEM").Create("", 1000, 1001)
